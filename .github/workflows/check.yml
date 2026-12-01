@@ -172,11 +172,23 @@ jobs:
           # run_all.R runs in its own cgroup capped at 14 GB of the runner's 16, so a script
           # that needs more is killed alone (exit 137) and the runner survives to report it.
           # Uncapped, the runner itself is starved, GitHub reports "lost communication", and
-          # no log survives (blair_cooper_coppock_humphreys_2019, 2026-11-15). sudo -E keeps
-          # setup-r's environment; --uid runs R as the runner user. If systemd-run cannot make
-          # the scope, the run goes uncapped and says so.
-          cap="sudo -E env PATH=$PATH systemd-run --scope --quiet -p MemoryMax=14G --uid=$(id -u) --gid=$(id -g)"
-          if $cap true > /dev/null 2>&1; then
+          # no log survives (blair_cooper_coppock_humphreys_2019, 2026-11-15). --uid runs R as
+          # the runner user. If systemd-run cannot make the scope, the run goes uncapped and
+          # says so.
+          # The step's environment crosses sudo in a file that the scope sources, not with
+          # sudo -E: ubuntu-26.04 ships sudo-rs, which ignores -E ("preserving the entire
+          # environment is not supported"), so R lost setup-r's R_LIBS_USER, saw only the site
+          # library, and stopped at run_all.R's first library() call (aronow_etal_2015 and four
+          # others, 2026-11-24 to 2026-11-30). The probe requires R_LIBS_USER to arrive, so an
+          # environment that does not cross means an uncapped run, not a missing package.
+          env_file="$RUNNER_TEMP/run_all_env.sh"
+          export -p > "$env_file"
+          capped() {
+            sudo systemd-run --scope --quiet -p MemoryMax=14G --uid="$(id -u)" --gid="$(id -g)" \
+              bash -c '. "$0"; exec "$@"' "$env_file" "$@"
+          }
+          cap=capped
+          if capped bash -c '[ -n "$R_LIBS_USER" ] && [ -d "$R_LIBS_USER" ]' > /dev/null 2>&1; then
             echo "memory_cap=14G" >> "$GITHUB_OUTPUT"
           else
             echo "systemd-run could not make a capped scope; running run_all.R uncapped."
