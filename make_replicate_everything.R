@@ -180,9 +180,13 @@ paper_metadata <- function(repo) {
 }
 
 # Dependencies ----
-# Every package any script in the run loads, by library() or pkg::.
+# Every package any script in the run loads, by library() or pkg::. Comments are dropped
+# first, as deps.R drops them, because they name retired packages (commarobust) in the
+# course of explaining what replaced them.
 script_packages <- function(repo, scripts) {
-  code <- map(file.path(repo, c(scripts, "maintained/helpers.R")), read_lines) |> list_c()
+  code <- map(file.path(repo, c(scripts, "maintained/helpers.R")), read_lines) |>
+    list_c() |>
+    str_remove("#.*$")
   c(
     str_match_all(str_c(code, collapse = "\n"), "library\\(([A-Za-z0-9.]+)\\)")[[1]][, 2],
     str_match_all(str_c(code, collapse = "\n"), "([A-Za-z][A-Za-z0-9.]+)::")[[1]][, 2]
