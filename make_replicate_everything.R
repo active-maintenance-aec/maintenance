@@ -1,11 +1,15 @@
 # make_replicate_everything.R
-# Output: <repo>/replication.yml, <repo>/replicate_everything/steps.R
+# Output: <repo>/replication.yml, <repo>/replicate_everything/steps.R,
+#   <repo>/tests/substantive/<id>.R
 # Depends on: <repo>/run_all.R, the "# Output:" header of every maintained script it sources,
-#   <repo>/README.qmd (subtitle and Article row), <repo>/original_manifest.csv
+#   <repo>/README.qmd (subtitle and Article row), <repo>/original_manifest.csv,
+#   <repo>/ground_truth/<repo>_ground_truth.csv, <repo>/errata_entries.csv,
+#   the exhibit CSVs in <repo>/maintained/output/
 # Description: Write the adapter that lets replicateEverything (replicate-anything/registry)
 #   run a maintenance repo as a folder-backed study. run_all.R stays the authority on what
 #   runs and in what order; replication.yml is derived from it and is never edited by hand.
-#   Rerun this whenever run_all.R or a script's Output header changes.
+#   Rerun this whenever run_all.R, a script's Output header, the ground truth or the errata
+#   change.
 #
 #   Usage: Rscript make_replicate_everything.R [--check] <repo_path> [<repo_path> ...]
 #   --check writes nothing and exits 1 if a repo's committed adapter differs from what the
@@ -196,6 +200,188 @@ script_packages <- function(repo, scripts) {
     sort()
 }
 
+# Substantive tests ----
+# One tests/substantive/<id>.R for each exhibit and one for the ground_truth step, in the
+# form replicateEverything's audit sources: substantive_check_<id>(object) stops when a
+# number the article prints does not come back. Every benchmark carries two truths.
+# value_published is the article as printed (the ground truth's value_paper at its printed
+# digits). value_corrected is the errata's corrected_values entry for the claim where an
+# erratum corrects it, and the published value everywhere else. The check uses the
+# corrected truth by default; truth = "published" checks the article as printed and fails
+# exactly where an erratum applies. A claim enters only if the rewrite reproduces its
+# corrected truth today, so every generated test passes on the committed output.
+
+# A number as the page prints it; a value that rounds to zero from below loses its sign.
+printed <- function(x, digits) {
+  out <- sprintf(str_c("%.", digits, "f"), x)
+  if_else(str_detect(out, "^-0\\.?0*$"), str_remove(out, "^-"), out)
+}
+
+decimals <- function(value) {
+  str_remove(value, "^[^.]*\\.?") |> str_length()
+}
+
+claim_truths <- function(repo, repo_id) {
+  corrections <- read_csv(file.path(repo, "errata_entries.csv"), col_types = cols(.default = col_character())) |>
+    filter(!is.na(claim_ids), !is.na(corrected_values)) |>
+    mutate(
+      claim_id = str_split(claim_ids, ";\\s*"),
+      value_corrected = str_split(corrected_values, ";\\s*")
+    )
+  stopifnot(lengths(corrections$claim_id) == lengths(corrections$value_corrected))
+  corrections <- corrections |>
+    select(claim_id, value_corrected) |>
+    unnest(c(claim_id, value_corrected))
+  read_csv(file.path(repo, "ground_truth", str_c(repo_id, "_ground_truth.csv")), show_col_types = FALSE) |>
+    filter(!is.na(value_paper), !is.na(digits), !is.na(value_rewrite)) |>
+    left_join(corrections, by = "claim_id") |>
+    mutate(
+      value_published = printed(value_paper, digits),
+      value_corrected = coalesce(value_corrected, value_published)
+    ) |>
+    filter(printed(value_rewrite, decimals(value_corrected)) == value_corrected) |>
+    select(claim_id, location, value_rewrite, value_published, value_corrected)
+}
+
+# The numeric cell of an exhibit's CSV that holds the rewrite's value. When several cells
+# hold it (two arms that each invited 50), the one whose column name and row labels the
+# claim id spells out wins: t1_polarized_invited is the invited cell of the Polarized row.
+# A claim whose value the CSV does not hold (a sum, a rescaling, a number from a second
+# output file) is left to the ground_truth test.
+snake <- function(x) {
+  str_to_lower(x) |> str_replace_all("[^a-z0-9]+", "_") |> str_remove_all("^_|_$")
+}
+
+locate_claims <- function(truths, values) {
+  labels <- values |>
+    select(where(\(x) !is.numeric(x))) |>
+    mutate(row = row_number(), across(-row, \(x) snake(as.character(x)))) |>
+    pivot_longer(-row, values_to = "label") |>
+    filter(!is.na(label), label != "") |>
+    summarize(labels = list(label), .by = row)
+  cells <- names(values)[map_lgl(values, is.numeric)] |>
+    map(\(name) tibble(row = seq_len(nrow(values)), column = name, value = values[[name]])) |>
+    list_rbind() |>
+    left_join(labels, by = "row")
+  truths |>
+    mutate(cell = map2(claim_id, value_rewrite, \(claim, v) {
+      cells |>
+        filter(abs(value - v) <= 1e-9 * pmax(1, abs(v))) |>
+        mutate(score = str_detect(claim, fixed(snake(column))) +
+                 map_int(labels, \(l) sum(str_detect(claim, fixed(l))))) |>
+        slice_max(score, n = 1, with_ties = FALSE) |>
+        select(row, column)
+    })) |>
+    unnest(cell)
+}
+
+benchmark_rows <- function(benchmarks) {
+  quoted <- \(x) str_c('"', x, '"')
+  locator <- if ("row" %in% names(benchmarks)) {
+    str_c(benchmarks$row, "L, ", quoted(benchmarks$column), ", ")
+  } else {
+    ""
+  }
+  str_c(
+    "  ", quoted(benchmarks$claim_id), ", ", locator,
+    quoted(benchmarks$value_published), ", ", quoted(benchmarks$value_corrected),
+    if_else(seq_len(nrow(benchmarks)) < nrow(benchmarks), ",", "")
+  )
+}
+
+substantive_test <- function(repo_id, id, label, benchmarks, kind) {
+  header <- if (kind == "ground_truth") {
+    c(
+      "# Every number the article prints that the rewrite reproduces, in tables, figures and",
+      "# prose alike, looked up by claim_id in the ground truth the ground_truth step returns."
+    )
+  } else {
+    c(
+      str_c("# Every number ", label, " prints that its CSV holds and the rewrite reproduces, located by"),
+      str_c("# row and column in the CSV the ", id, " step returns", if_else(kind == "figure", " (beside its PNG).", "."))
+    )
+  }
+  columns <- if (kind == "ground_truth") {
+    "  ~claim_id, ~value_published, ~value_corrected,"
+  } else {
+    "  ~claim_id, ~row, ~column, ~value_published, ~value_corrected,"
+  }
+  values <- switch(
+    kind,
+    table = "  values <- object",
+    figure = '  values <- readr::read_csv(stringr::str_replace(object, "\\\\.png$", ".csv"), show_col_types = FALSE)',
+    ground_truth = "  values <- object"
+  )
+  found <- if (kind == "ground_truth") {
+    "  found <- values$value_rewrite[match(benchmarks$claim_id, values$claim_id)]"
+  } else {
+    "  found <- purrr::map2_dbl(benchmarks$row, benchmarks$column, \\(row, column) values[[column]][[row]])"
+  }
+  where <- if (kind == "ground_truth") {
+    "benchmarks$claim_id"
+  } else {
+    'stringr::str_c(benchmarks$claim_id, " (row ", benchmarks$row, ", ", benchmarks$column, ")")'
+  }
+  c(
+    str_c("# ", repo_id, "/tests/substantive/", id, ".R"),
+    "# Generated by active_maintenance_ci/make_replicate_everything.R from the ground truth and",
+    "# errata_entries.csv. Do not edit: rerun the generator.",
+    header,
+    "# value_published is the article as printed. value_corrected is the errata's value where",
+    "# an erratum corrects the number, and the published value otherwise. The check uses the",
+    "# corrected truth by default; truth = \"published\" checks the article as printed and fails",
+    "# exactly where an erratum applies. A value is compared at the decimals its truth prints.",
+    "",
+    str_c("benchmarks_", id, " <- tibble::tribble("),
+    columns,
+    benchmark_rows(benchmarks),
+    ")",
+    "",
+    str_c("substantive_check_", id, " <- function(object, truth = c(\"corrected\", \"published\")) {"),
+    "  truth <- match.arg(truth)",
+    str_c("  benchmarks <- benchmarks_", id),
+    values,
+    found,
+    '  expected <- benchmarks[[stringr::str_c("value_", truth)]]',
+    '  digits <- stringr::str_length(stringr::str_remove(expected, "^[^.]*\\\\.?"))',
+    '  got <- sprintf(stringr::str_c("%.", digits, "f"), found)',
+    '  got <- stringr::str_replace(got, "^-(0\\\\.?0*)$", "\\\\1")',
+    "  wrong <- which(is.na(found) | got != expected)",
+    "  if (length(wrong) > 0) {",
+    "    stop(",
+    '      "Published benchmark check failed against the ", truth, " truth:\\n",',
+    str_c('      stringr::str_c(" - ", ', where, '[wrong], ": expected ", expected[wrong], ", got ", got[wrong], collapse = "\\n"),'),
+    "      call. = FALSE",
+    "    )",
+    "  }",
+    "  invisible(TRUE)",
+    "}"
+  )
+}
+
+substantive_tests <- function(repo, repo_id, exhibits) {
+  truths <- claim_truths(repo, repo_id)
+  exhibit_claims <- truths |>
+    mutate(id = map(location, exhibits_named)) |>
+    unnest(id)
+  exhibit_tests <- exhibits |>
+    mutate(csv = file.path(repo, "maintained", "output", str_replace(file, "\\.png$", ".csv"))) |>
+    filter(file.exists(csv)) |>
+    mutate(benchmarks = map2(id, csv, \(exhibit, path) {
+      exhibit_claims |>
+        filter(id == exhibit) |>
+        locate_claims(read_csv(path, show_col_types = FALSE))
+    })) |>
+    filter(map_int(benchmarks, nrow) > 0)
+  c(
+    pmap(list(exhibit_tests$id, exhibit_tests$label, exhibit_tests$benchmarks, exhibit_tests$kind), \(id, label, benchmarks, kind) {
+      substantive_test(repo_id, id, label, benchmarks, kind)
+    }) |>
+      set_names(str_c("tests/substantive/", exhibit_tests$id, ".R")),
+    list("tests/substantive/ground_truth.R" = substantive_test(repo_id, "ground_truth", NA, truths, "ground_truth"))
+  )
+}
+
 # steps.R ----
 steps_r <- function(repo_id, deposit_scripts, exhibits) {
   deposit_calls <- str_c('  run_in_repo("', deposit_scripts, '")')
@@ -336,7 +522,8 @@ replication_yaml <- function(repo, repo_id, slug, meta, deposit_scripts, exhibit
 }
 
 # Main ----
-# The adapter's two files as text, keyed by their path in the repo.
+# The adapter's files as text, keyed by their path in the repo: replication.yml, steps.R and
+# the substantive tests.
 adapter_files <- function(repo) {
   repo <- normalizePath(repo)
   repo_id <- basename(repo)
@@ -348,7 +535,7 @@ adapter_files <- function(repo) {
   meta <- paper_metadata(repo)
   packages <- script_packages(repo, scripts)
   yml <- replication_yaml(repo, repo_id, slug, meta, deposit_scripts, exhibits, packages)
-  list(
+  files <- list(
     "replication.yml" = c(
       "# Generated by active_maintenance_ci/make_replicate_everything.R from run_all.R.",
       "# Do not edit: rerun the generator.",
@@ -356,11 +543,12 @@ adapter_files <- function(repo) {
     ),
     "replicate_everything/steps.R" = steps_r(repo_id, deposit_scripts, exhibits)
   )
+  c(files, substantive_tests(repo, repo_id, exhibits))
 }
 
 write_adapter <- function(repo) {
   files <- adapter_files(repo)
-  dir.create(file.path(repo, "replicate_everything"), showWarnings = FALSE)
+  walk(unique(dirname(file.path(repo, names(files)))), \(dir) dir.create(dir, recursive = TRUE, showWarnings = FALSE))
   iwalk(files, \(lines, path) write_lines(lines, file.path(repo, path)))
   yml_lines <- str_split_1(str_c(files[["replication.yml"]], collapse = "\n"), "\n")
   ids <- str_subset(str_match(yml_lines, "^\\s*- id: (.*)$")[, 2], "^(tab|fig)_")
