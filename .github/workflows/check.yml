@@ -202,6 +202,23 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
           tail -n 40 ../run_all.log
 
+      # A repo listed in the replicate-anything registry carries replication.yml and
+      # replicate_everything/steps.R, generated from run_all.R. They must match what the
+      # generator writes now, or the registry runs a pipeline run_all.R no longer describes.
+      # A stale adapter fails the job only after the report and artifact steps have run.
+      - name: Is the replicateEverything adapter current?
+        id: adapter
+        working-directory: repo
+        run: |
+          if [ -f replication.yml ]; then
+            Rscript -e 'pak::pkg_install(c("tidyverse", "yaml"), ask = FALSE)' > /dev/null
+            set +e
+            Rscript ../maintenance/make_replicate_everything.R --check .
+            echo "status=$?" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=0" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Report
         working-directory: repo
         env:
@@ -351,3 +368,9 @@ jobs:
             packages.csv
             changes.diff
           if-no-files-found: ignore
+
+      - name: Fail on a stale replicateEverything adapter
+        if: steps.adapter.outputs.status != '0'
+        run: |
+          echo "replication.yml or replicate_everything/steps.R no longer matches run_all.R; rerun make_replicate_everything.R."
+          exit 1
