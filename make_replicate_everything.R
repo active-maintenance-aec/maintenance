@@ -526,9 +526,10 @@ replication_yaml <- function(repo, repo_id, slug, meta, deposit_scripts, exhibit
 # the substantive tests.
 adapter_files <- function(repo) {
   repo <- normalizePath(repo)
-  repo_id <- basename(repo)
   origin <- system2("git", c("-C", repo, "remote", "get-url", "origin"), stdout = TRUE)
   slug <- str_match(origin, "github\\.com[:/](.+?)(\\.git)?$")[1, 2]
+  # The id comes from the remote, not the directory: CI checks every repo out as `repo`.
+  repo_id <- basename(slug)
   scripts <- sourced_scripts(repo)
   deposit_scripts <- scripts[!str_detect(scripts, "/")] |> unique()
   exhibits <- exhibit_rows(repo, scripts)
