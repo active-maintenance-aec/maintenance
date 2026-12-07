@@ -131,8 +131,27 @@ jobs:
 
       - if: steps.quarto.outputs.needed == 'true'
         uses: quarto-dev/quarto-actions/setup@v2
-        with:
-          tinytex: true
+
+      # TinyTeX is installed here rather than by the setup action, because its lookup of
+      # the latest tinytex-releases tag is a GitHub API call that the action makes without
+      # a token, and a shared runner's anonymous quota can be spent already: murphy_etal_2026
+      # failed on "403 - Forbidden" on 2026-12-04 before run_all.R started. The token goes
+      # in under both names quarto and gh read, and a 403 is retried after a pause.
+      - name: Install TinyTeX
+        if: steps.quarto.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3; do
+            if quarto install tool tinytex --no-prompt --log-level warning; then
+              echo "$(dirname "$(find ~/.TinyTeX -name tlmgr | head -n 1)")" >> "$GITHUB_PATH"
+              exit 0
+            fi
+            echo "TinyTeX install failed (attempt $attempt of 3); retrying in $((attempt * 60))s."
+            sleep $((attempt * 60))
+          done
+          exit 1
 
       - name: Install the packages the pipeline loads
         working-directory: repo
