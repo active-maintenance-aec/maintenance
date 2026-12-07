@@ -22,7 +22,9 @@
 #
 #   Steps written:
 #     deposit       transform  download_original.R (checksum-verified fetch) and any other
-#                              top-level script run_all.R sources before maintained/
+#                              top-level script run_all.R sources before maintained/; writes
+#                              outputs/deposit.csv, the tracked record of what it verified
+#                              (original/ is gitignored, so a fresh clone has no other proof)
 #     tab_<n>       table      runs the maintained script that writes table <n>, returns its CSV
 #     fig_<n>       figure     runs the maintained script that writes figure <n>, returns its PNG
 #     ground_truth  transform  ground_truth/build_ground_truth.R, the gate against the article
@@ -436,9 +438,15 @@ steps_r <- function(repo_id, deposit_scripts, exhibits) {
     "}",
     "",
     "# Deposit ----",
+    "# original/ is gitignored, so a fresh clone holds none of these files. The deposit step",
+    "# records what it verified in outputs/deposit.csv, which is tracked: that file is the output",
+    "# every later step's parent check finds.",
     "make_deposit <- function() {",
     deposit_calls,
-    "  invisible(TRUE)",
+    '  verified <- read_csv(file.path(repo_root(), "original_manifest.csv"), show_col_types = FALSE) |>',
+    '    transmute(file, bytes, md5 = unname(tools::md5sum(file.path(repo_root(), "original", file))))',
+    '  write_csv(verified, file.path(repo_root(), "outputs", "deposit.csv"))',
+    "  verified",
     "}",
     "",
     "# Exhibits ----",
@@ -446,7 +454,7 @@ steps_r <- function(repo_id, deposit_scripts, exhibits) {
     "# Ground truth ----",
     "make_ground_truth <- function() {",
     '  run_in_repo("ground_truth/build_ground_truth.R")',
-    '  read_csv(file.path(repo_root(), "ground_truth", "', repo_id, '_ground_truth.csv"), show_col_types = FALSE)',
+    str_c('  read_csv(file.path(repo_root(), "ground_truth", "', repo_id, '_ground_truth.csv"), show_col_types = FALSE)'),
     "}"
   )
 }
@@ -460,7 +468,7 @@ replication_yaml <- function(repo, repo_id, slug, meta, deposit_scripts, exhibit
     label = "Deposit",
     description = "Verify every file of the deposited archive against its checksum",
     code = "replicate_everything/steps.R",
-    outputs = as.list(str_c("original/", manifest$file))
+    outputs = list("outputs/deposit.csv")
   )
   # replicateEverything fetches these before it checks any step's parents, so a fresh clone
   # can run an exhibit directly; the deposit step then verifies what it fetched.
