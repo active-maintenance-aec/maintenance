@@ -274,16 +274,6 @@ jobs:
           # run_timings.csv records elapsed seconds, which differ on every run on every machine,
           # so it is restored rather than judged.
           git diff --name-only -- '*run_timings.csv' | xargs -r git checkout --
-          # A committed .log is a transcript of the run: package startup messages and the
-          # versions they print, which change with every release (murphy_etal_2026's
-          # archive_run.log failed three full runs on "ggplot2 4.0.3" becoming "4.0.5"). What
-          # a log says about the run is parsed into CSVs, and those are judged; the transcript
-          # is restored and counted.
-          logs_changed=$(git diff --name-only -- '*.log')
-          log_count=$(echo "$logs_changed" | grep -c . || true)
-          if [ -n "$logs_changed" ]; then
-            echo "$logs_changed" | xargs git checkout --
-          fi
           # Records of rebuilt-figure-versus-deposit comparisons are pixel and byte comparisons,
           # and Linux rasterizes text with different fonts, so they cannot agree with the Mac
           # that committed them. They are restored and left to the local sweep.
@@ -370,10 +360,6 @@ jobs:
             if [ "$noise_count" != "0" ]; then
               echo
               echo "CSVs that differ from the committed copies only by floating-point noise (not judged): $noise_count"
-            fi
-            if [ "$log_count" != "0" ]; then
-              echo
-              echo "Run transcripts (.log) that differ from the committed copies (not judged): $(echo $logs_changed | tr '\n' ' ')"
             fi
             if [ "$figures_changed" != "0" ]; then
               echo
