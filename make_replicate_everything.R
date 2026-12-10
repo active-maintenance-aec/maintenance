@@ -4,7 +4,7 @@
 # Depends on: <repo>/run_all.R, the "# Output:" header of every maintained script it sources,
 #   <repo>/README.qmd (subtitle and Article row), <repo>/original_manifest.csv,
 #   <repo>/ground_truth/<repo>_ground_truth.csv, <repo>/errata_entries.csv,
-#   the exhibit CSVs in <repo>/maintained/output/
+#   the exhibit CSVs in <repo>/maintained/output/, github_sources.R beside this script
 # Description: Write the adapter that lets replicateEverything (replicate-anything/registry)
 #   run a maintenance repo as a folder-backed study. run_all.R stays the authority on what
 #   runs and in what order; replication.yml is derived from it and is never edited by hand.
@@ -33,6 +33,11 @@
 
 library(tidyverse)
 library(yaml)
+
+source(file.path(
+  dirname(str_remove(str_subset(commandArgs(), "^--file="), "^--file=")),
+  "github_sources.R"
+))
 
 # Parse run_all.R ----
 sourced_scripts <- function(repo) {
@@ -200,6 +205,18 @@ script_packages <- function(repo, scripts) {
     unique() |>
     setdiff(c("base", "stats", "utils", "tools", "grDevices", "graphics", "methods")) |>
     sort()
+}
+
+# replicateEverything reads a bare name as a CRAN package and installs anything else only
+# from a declared source, so a package in github_sources is written as a name and github pair.
+dependency_entries <- function(packages) {
+  map(packages, \(package) {
+    if (package %in% names(github_sources)) {
+      list(name = package, github = github_sources[[package]])
+    } else {
+      package
+    }
+  })
 }
 
 # Substantive tests ----
@@ -518,7 +535,7 @@ replication_yaml <- function(repo, repo_id, slug, meta, deposit_scripts, exhibit
         "listed in ",
         "https://github.com/", slug, "/blob/main/", repo_id, "_errata.pdf"
       ),
-      dependencies = as.list(packages)
+      dependencies = dependency_entries(packages)
     ),
     maintainer = list(name = "Alexander Coppock", email = "alex.coppock@northwestern.edu"),
     collections = list("Alex Coppock's papers"),
